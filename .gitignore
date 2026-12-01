@@ -24,3 +24,7 @@ htmlcov/
 Thumbs.db
 
 backend/inventory.json
+
+# Generated Lambda deployment packages
+/backend/cloudstock-lambda*.zip
+/backend/lambda_package*/
