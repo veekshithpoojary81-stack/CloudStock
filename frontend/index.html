@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CloudStock Inventory</title>
+  <style>
+    body {
+      max-width: 900px;
+      margin: 40px auto;
+      padding: 0 20px;
+      font-family: Arial, sans-serif;
+      color: #1f2937;
+      background: #f3f4f6;
+    }
+    h1 { margin-bottom: 4px; }
+    .card {
+      margin: 24px 0;
+      padding: 20px;
+      border-radius: 10px;
+      background: white;
+      box-shadow: 0 2px 8px #00000012;
+    }
+    form {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: end;
+    }
+    label { display: grid; gap: 6px; }
+    input {
+      width: 180px;
+      padding: 9px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+    }
+    button {
+      padding: 9px 13px;
+      border: 0;
+      border-radius: 6px;
+      color: white;
+      background: #2563eb;
+      cursor: pointer;
+    }
+    button.secondary { background: #64748b; }
+    button.danger { background: #dc2626; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: white;
+    }
+    th, td {
+      padding: 11px;
+      border-bottom: 1px solid #e5e7eb;
+      text-align: left;
+    }
+    .actions { display: flex; gap: 8px; }
+    #message { min-height: 1.4em; }
+    .error { color: #b91c1c; }
+    @media (max-width: 600px) {
+      input { width: 100%; }
+      label { width: 100%; }
+      .table-wrap { overflow-x: auto; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>CloudStock</h1>
+    <p>Inventory management</p>
+  </header>
+
+  <section class="card">
+    <h2 id="formTitle">Add a product</h2>
+    <form id="productForm">
+      <label>
+        Product name
+        <input id="name" required>
+      </label>
+      <label>
+        Price
+        <input id="price" type="number" min="0" step="0.01" required>
+      </label>
+      <label>
+        Quantity
+        <input id="quantity" type="number" min="0" step="1" required>
+      </label>
+      <button id="saveButton" type="submit">Add product</button>
+      <button id="cancelButton" class="secondary" type="button" hidden>
+        Cancel edit
+      </button>
+    </form>
+    <p id="message" aria-live="polite"></p>
+  </section>
+
+  <section class="card">
+    <h2>Products</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Name</th>
+            <th>Price</th>
+            <th>Quantity</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="products"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <script>
+    const form = document.getElementById("productForm");
+    const productsBody = document.getElementById("products");
+    const message = document.getElementById("message");
+    const cancelButton = document.getElementById("cancelButton");
+    const saveButton = document.getElementById("saveButton");
+
+    function showMessage(text, isError = false) {
+      message.textContent = text;
+      message.className = isError ? "error" : "";
+    }
+
+    async function callApi(url, options = {}) {
+      const response = await fetch(url, {
+        ...options,
+        headers: { "Content-Type": "application/json" }
+      });
+
+      if (!response.ok) {
+        throw new Error(`Request failed (${response.status})`);
+      }
+
+      return response.json();
+    }
+
+    function addCell(row, value) {
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      row.appendChild(cell);
+    }
+
+    async function loadProducts() {
+      try {
+        const products = await callApi("/inventory");
+        productsBody.replaceChildren();
+
+        for (const product of products) {
+          const row = document.createElement("tr");
+          addCell(row, String(product.id));
+          addCell(row, product.name);
+          addCell(row, String(product.price));
+          addCell(row, String(product.quantity));
+
+          const actions = document.createElement("td");
+          actions.className = "actions";
+
+          const editButton = document.createElement("button");
+          editButton.textContent = "Edit";
+          editButton.addEventListener("click", () => startEdit(product));
+
+          const deleteButton = document.createElement("button");
+          deleteButton.textContent = "Delete";
+          deleteButton.className = "danger";
+          deleteButton.addEventListener("click", () => deleteProduct(product.id));
+
+          actions.append(editButton, deleteButton);
+          row.appendChild(actions);
+          productsBody.appendChild(row);
+        }
+      } catch (error) {
+        showMessage("Could not load products. Is the backend running?", true);
+      }
+    }
+
+    function startEdit(product) {
+      document.getElementById("name").value = product.name;
+      document.getElementById("price").value = product.price;
+      document.getElementById("quantity").value = product.quantity;
+      form.dataset.productId = product.id;
+      document.getElementById("formTitle").textContent = "Edit product";
+      saveButton.textContent = "Save changes";
+      cancelButton.hidden = false;
+      showMessage("");
+    }
+
+    function resetForm() {
+      form.reset();
+      delete form.dataset.productId;
+      document.getElementById("formTitle").textContent = "Add a product";
+      saveButton.textContent = "Add product";
+      cancelButton.hidden = true;
+    }
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+
+      const product = {
+        name: document.getElementById("name").value,
+        price: Number(document.getElementById("price").value),
+        quantity: Number(document.getElementById("quantity").value)
+      };
+      const productId = form.dataset.productId;
+
+      try {
+        if (productId) {
+          await callApi(`/inventory/${productId}`, {
+            method: "PUT",
+            body: JSON.stringify(product)
+          });
+          showMessage("Product updated.");
+        } else {
+          await callApi("/inventory", {
+            method: "POST",
+            body: JSON.stringify(product)
+          });
+          showMessage("Product added.");
+        }
+
+        resetForm();
+        await loadProducts();
+      } catch (error) {
+        showMessage("Could not save the product.", true);
+      }
+    });
+
+    cancelButton.addEventListener("click", resetForm);
+
+    async function deleteProduct(productId) {
+      if (!confirm("Delete this product?")) return;
+
+      try {
+        await callApi(`/inventory/${productId}`, { method: "DELETE" });
+        showMessage("Product deleted.");
+        await loadProducts();
+      } catch (error) {
+        showMessage("Could not delete the product.", true);
+      }
+    }
+
+    loadProducts();
+  </script>
+</body>
+</html>

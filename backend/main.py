@@ -7,6 +7,8 @@ from services.inventory_service import (
     delete_product as delete_product_service
 )
 from mangum import Mangum
+from pathlib import Path
+from fastapi.responses import FileResponse
 
 # Create the CloudStock application
 app = FastAPI(
@@ -14,6 +16,11 @@ app = FastAPI(
     description="Serverless Inventory and Order Management System",
     version="1.0.0"
 )
+
+@app.get("/app", include_in_schema=False)
+def frontend():
+    page = Path(__file__).resolve().parent.parent / "frontend" / "index.html"
+    return FileResponse(page)
 
 # First API endpoint
 @app.get("/")
