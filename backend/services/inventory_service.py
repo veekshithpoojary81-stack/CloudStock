@@ -1,13 +1,30 @@
 import json
+import os
+from decimal import Decimal
 from pathlib import Path
 
+import boto3
+from boto3.dynamodb.conditions import Attr
+from botocore.exceptions import ClientError
+
+
 DATA_FILE = Path(__file__).resolve().parent.parent / "inventory.json"
+TABLE_NAME = os.getenv("DYNAMODB_TABLE_NAME", "CloudStockInventory")
+
+# Keep JSON storage for local development. Lambda automatically uses DynamoDB,
+# while CLOUDSTOCK_STORAGE=dynamodb can opt a local run into DynamoDB as well.
+STORAGE_MODE = os.getenv(
+    "CLOUDSTOCK_STORAGE",
+    "dynamodb" if os.getenv("AWS_LAMBDA_FUNCTION_NAME") else "json",
+).lower()
 
 DEFAULT_INVENTORY = [
     {"id": 1, "name": "Laptop", "price": 55000, "quantity": 10},
     {"id": 2, "name": "Keyboard", "price": 1500, "quantity": 25},
     {"id": 3, "name": "Mouse", "price": 800, "quantity": 40},
 ]
+
+_dynamodb_table = None
 
 
 def _save_inventory(products):
@@ -24,11 +41,83 @@ def _load_inventory():
     return json.loads(DATA_FILE.read_text(encoding="utf-8"))
 
 
+def _get_dynamodb_table():
+    global _dynamodb_table
+
+    if _dynamodb_table is None:
+        _dynamodb_table = boto3.resource("dynamodb").Table(TABLE_NAME)
+
+    return _dynamodb_table
+
+
+def _to_dynamodb_item(product):
+    return {
+        key: Decimal(str(value)) if isinstance(value, float) else value
+        for key, value in product.items()
+    }
+
+
+def _from_dynamodb_item(product):
+    if product is None:
+        return None
+
+    result = {}
+    for key, value in product.items():
+        if isinstance(value, Decimal):
+            value = (
+                int(value)
+                if value == value.to_integral_value()
+                else float(value)
+            )
+        result[key] = value
+
+    return result
+
+
+def _get_all_dynamodb_products(table):
+    products = []
+    scan_args = {"FilterExpression": Attr("id").gt(0)}
+
+    while True:
+        response = table.scan(**scan_args)
+        products.extend(
+            _from_dynamodb_item(item) for item in response.get("Items", [])
+        )
+
+        last_key = response.get("LastEvaluatedKey")
+        if not last_key:
+            return products
+
+        scan_args["ExclusiveStartKey"] = last_key
+
+
+def _next_dynamodb_product_id(table):
+    response = table.update_item(
+        Key={"id": 0},
+        UpdateExpression="ADD #last_id :increment",
+        ExpressionAttributeNames={"#last_id": "last_id"},
+        ExpressionAttributeValues={":increment": 1},
+        ReturnValues="UPDATED_NEW",
+    )
+    return int(response["Attributes"]["last_id"])
+
+
 def get_all_products():
+    if STORAGE_MODE == "dynamodb":
+        return _get_all_dynamodb_products(_get_dynamodb_table())
+
     return _load_inventory()
 
 
 def add_product(product):
+    if STORAGE_MODE == "dynamodb":
+        table = _get_dynamodb_table()
+        new_product = product.model_dump(exclude={"id"})
+        new_product["id"] = _next_dynamodb_product_id(table)
+        new_product = _to_dynamodb_item(new_product)
+        table.put_item(Item=new_product)
+        return _from_dynamodb_item(new_product)
+
     inventory = _load_inventory()
     new_product = product.model_dump(exclude={"id"})
 
@@ -43,6 +132,36 @@ def add_product(product):
 
 
 def update_product(product_id, product_data):
+    if STORAGE_MODE == "dynamodb":
+        table = _get_dynamodb_table()
+        try:
+            response = table.update_item(
+                Key={"id": product_id},
+                UpdateExpression=(
+                    "SET #product_name = :name, "
+                    "#price = :price, #quantity = :quantity"
+                ),
+                ConditionExpression="attribute_exists(#id)",
+                ExpressionAttributeNames={
+                    "#id": "id",
+                    "#product_name": "name",
+                    "#price": "price",
+                    "#quantity": "quantity",
+                },
+                ExpressionAttributeValues={
+                    ":name": product_data["name"],
+                    ":price": Decimal(str(product_data["price"])),
+                    ":quantity": product_data["quantity"],
+                },
+                ReturnValues="ALL_NEW",
+            )
+        except ClientError as error:
+            if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                return None
+            raise
+
+        return _from_dynamodb_item(response.get("Attributes"))
+
     inventory = _load_inventory()
 
     for product in inventory:
@@ -55,6 +174,22 @@ def update_product(product_id, product_data):
 
 
 def delete_product(product_id):
+    if STORAGE_MODE == "dynamodb":
+        table = _get_dynamodb_table()
+        try:
+            response = table.delete_item(
+                Key={"id": product_id},
+                ConditionExpression="attribute_exists(#id)",
+                ExpressionAttributeNames={"#id": "id"},
+                ReturnValues="ALL_OLD",
+            )
+        except ClientError as error:
+            if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                return None
+            raise
+
+        return _from_dynamodb_item(response.get("Attributes"))
+
     inventory = _load_inventory()
 
     for index, product in enumerate(inventory):

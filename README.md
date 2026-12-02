@@ -30,13 +30,15 @@ Press Ctrl+C in PowerShell to stop the server.
 
 Products have a name, price, and quantity. The API assigns each product an ID.
 
-## Local data
+## Storage
 
-The backend creates backend/inventory.json with sample products on its first run. Changes are saved there and remain after a backend restart. Git ignores this file so local data is not included in commits. This file storage is for local development and is not durable storage for AWS Lambda.
+When run locally, the backend uses backend/inventory.json and creates it with sample products on its first run. Changes remain after a backend restart. Git ignores this file so local data is not included in commits.
+
+When running in AWS Lambda, the backend uses the DynamoDB table named CloudStockInventory by default. Set the DYNAMODB_TABLE_NAME environment variable to use a different table. Local JSON data is not copied into DynamoDB automatically. The Lambda execution role needs access to the table.
 
 ## Planned AWS work
 
-DynamoDB storage, AWS Lambda and API Gateway deployment, sign-in, order management, notifications, monitoring, and automated deployment are planned and are not part of the current local MVP. No AWS resources are created by running this project locally. Before deploying, set a budget alert, use least-privilege permissions, and keep credentials out of Git.
+DynamoDB storage support is in the backend, while deployment of the updated code to AWS Lambda and API Gateway, sign-in, order management, notifications, monitoring, and automated deployment remain planned. No AWS resources are created by running this project locally. Before deploying, set a budget alert, use least-privilege permissions, and keep credentials out of Git.
 
 ## Technology
 
