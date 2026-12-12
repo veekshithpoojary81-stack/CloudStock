@@ -1,10 +1,15 @@
 # CloudStock
 
-CloudStock is a local inventory management MVP built with FastAPI and a simple web page.
+CloudStock is an inventory and order management app with a FastAPI backend and an HTML, CSS, and JavaScript frontend. Run it locally, in a local Kubernetes cluster, or deploy it on AWS.
 
 ## Features
 
 - View, add, edit, and delete products
+- Import up to 100 products from a CSV file up to 2 MB. A ready-to-import [100-product sample CSV](docs/cloudstock-inventory-template.csv) is included in `docs/`.
+- View and open order details for daily and monthly sales and best-selling products on the dashboard
+- Mark orders as paid or unpaid and track collected totals separately from sales totals
+- Print a bill for any order from order history
+- Download inventory and order history as CSV files
 - Keep inventory in a local JSON file between restarts
 - Use the web page at /app or API docs at /docs
 
@@ -21,30 +26,69 @@ Open http://127.0.0.1:8000/app for the inventory page.
 Open http://127.0.0.1:8000/docs for API documentation.
 Press Ctrl+C in PowerShell to stop the server.
 
+## Run with Docker
+
+From PowerShell at `D:\cloudStock`, with Docker Desktop running:
+
+    docker build -t cloudstock:local .
+    docker volume create cloudstock-data
+    docker run --name cloudstock --rm -p 127.0.0.1:8000:8000 -v cloudstock-data:/data cloudstock:local
+
+Open http://127.0.0.1:8000/app. The named Docker volume keeps local inventory when the container is restarted. This local container has sign-in disabled and is bound only to your computer; do not expose it to the internet. Stop it with Ctrl+C.
+
+## Run with local Kubernetes
+
+With Docker Desktop and `kind` installed, create a local cluster once with `kind create cluster --name cloudstock`. From `D:\cloudStock`, build and load the image, then start the app:
+
+    docker build -t cloudstock:local .
+    kind load docker-image cloudstock:local --name cloudstock
+    kubectl apply -f k8s/local.yaml
+    kubectl rollout status deployment/cloudstock -n cloudstock-dev
+    kubectl port-forward -n cloudstock-dev service/cloudstock 8002:80
+
+To build and update the local cluster with one command instead, run `.\scripts\deploy-local.ps1` from `D:\cloudStock`. It creates the kind cluster if needed, builds and loads the image, applies the manifests, and waits for the app to be ready.
+
+Open http://127.0.0.1:8002/app or http://127.0.0.1:8002/docs. The Kubernetes service is private to the cluster; port forwarding exposes it only on your computer. Inventory and order history are kept in a 1 GiB local persistent volume. Kubernetes checks the `/health` endpoint and restarts the app if it stops responding. This local setup uses Cognito sign-in and is for development only. Stop port forwarding with Ctrl+C; remove the local cluster with `kind delete cluster --name cloudstock` when you no longer need it.
+
 ## API endpoints
 
 - GET /inventory - list products
 - POST /inventory - add a product
 - PUT /inventory/{product_id} - update a product
 - DELETE /inventory/{product_id} - delete a product
+- GET /orders - list orders for the signed-in account
+- POST /orders - record a sale and reduce available stock
+- PATCH /orders/{order_id}/payment - mark an order paid or unpaid
 
-Products have a name, price, and quantity. The API assigns each product an ID.
+Products have a name, price, and quantity. The API assigns each product an ID. New orders start as unpaid. Orders created before payment tracking show **Not recorded** until you set a status; this avoids assuming old sales were paid or unpaid. Sales totals include all orders, while collected totals include only orders marked paid. The dashboard flags products with 5 or fewer units and marks zero quantity as out of stock. The Monitoring page refreshes API health, response time, inventory count, and order count every 30 seconds while open.
 
 ## Storage
 
-When run locally, the backend uses backend/inventory.json and creates it with sample products on its first run. Changes remain after a backend restart. Git ignores this file so local data is not included in commits.
+When run locally, the backend uses backend/inventory.json and creates it with sample products on its first run. Set `CLOUDSTOCK_DATA_FILE` to change the JSON file path; the Docker image uses this setting to store data in its mounted `/data` volume. Git ignores the local inventory file so it is not included in commits.
 
 When running in AWS Lambda, the backend uses the DynamoDB table named CloudStockInventory by default. Set the DYNAMODB_TABLE_NAME environment variable to use a different table. Local JSON data is not copied into DynamoDB automatically. The Lambda execution role needs access to the table.
 
-## Planned AWS work
+## Public AWS deployment
 
-DynamoDB storage support is in the backend, while deployment of the updated code to AWS Lambda and API Gateway, sign-in, order management, notifications, monitoring, and automated deployment remain planned. No AWS resources are created by running this project locally. Before deploying, set a budget alert, use least-privilege permissions, and keep credentials out of Git.
+Live app: [CloudStock](https://z0h6xwyc35.execute-api.us-east-1.amazonaws.com/app).
+
+To sign in to the AWS CLI using Chrome, open PowerShell at `D:\cloudStock` and run `.\scripts\aws-login-chrome.ps1`. Complete sign-in in Chrome, then enter the displayed authorization code in that same terminal. This signs in the CLI and verifies the session; it does not create AWS resources.
+
+With Docker Desktop running, deploy the public app by running `.\scripts\deploy-aws-public.ps1` from `D:\cloudStock`. It builds the Lambda package, publishes the FastAPI site and API through an HTTPS API Gateway URL, and reuses the existing Cognito user pool and DynamoDB table. New accounts can self-register with a verified email. Inventory and order routes require a Cognito access token and have request-rate limits.
+
+After deployment, the script prints the public site URL. To view backend inventory records, open the AWS Console in `us-east-1`, choose **DynamoDB**, open **Tables**, select `CloudStockInventory`, then choose **Explore table items**. Each item includes an `owner_id` for the signed-in account. The table is private to AWS credentials and the Lambda role; do not share AWS account access or export customer records publicly.
+
+The database uses pay-per-request billing, while Lambda and API Gateway charge based on use. Cognito email verification and active users can also affect charges; check AWS Billing and Budgets after launch. The public URL uses AWS's HTTPS API Gateway domain; a custom domain is not configured.
 
 ## Technology
 
-- Python, FastAPI, and Uvicorn
-- HTML, CSS, and JavaScript
-- AWS services are planned for a later stage
+- **Backend:** Python, FastAPI, Uvicorn, and Mangum
+- **Frontend:** HTML, CSS, and JavaScript
+- **Containers:** Docker and Docker Desktop
+- **Local orchestration:** Kubernetes with kind
+- **AWS:** Lambda, API Gateway HTTP API, Cognito, DynamoDB, and CloudFormation through AWS SAM CLI
+- **Command-line and source control:** AWS CLI, Git, and GitHub
+- **API documentation:** Swagger UI, available at `/docs`
 
 ## Author
 
