@@ -54,6 +54,7 @@ Open http://127.0.0.1:8002/app or http://127.0.0.1:8002/docs. The Kubernetes ser
 
 - GET /inventory - list products; accepts `limit` (1-200, default 100) and an optional `next_token`
 - POST /inventory - add a product
+- POST /inventory/bulk - import 1-100 products in one request (request body up to 2 MB)
 - PUT /inventory/{product_id} - update a product
 - DELETE /inventory/{product_id} - delete a product
 - GET /orders - list orders for the signed-in account; accepts `limit` (1-200, default 100) and an optional `next_token`
@@ -62,7 +63,9 @@ Open http://127.0.0.1:8002/app or http://127.0.0.1:8002/docs. The Kubernetes ser
 
 Products have a name, price, and quantity. The API assigns each product an ID. New orders start as unpaid. Orders created before payment tracking show **Not recorded** until you set a status; this avoids assuming old sales were paid or unpaid. Sales totals include all orders, while collected totals include only orders marked paid. The dashboard flags products with 5 or fewer units and marks zero quantity as out of stock. The Monitoring page refreshes API health, response time, inventory count, and order count every 30 seconds while open.
 
-The two list endpoints return `{ "items": [...], "next_token": "..." }`. Send the returned token on the next request to continue. A missing or `null` token means there are no more pages. Production IDs come from an atomic DynamoDB counter, so concurrent requests do not assign the same integer ID.
+The two list endpoints return `{ "items": [...], "next_token": "..." }`. Send the returned token on the next request to continue. A missing or `null` token means there are no more pages. Production IDs come from an atomic DynamoDB counter, so concurrent requests do not assign the same integer ID. CSV import sends one API request; the backend reserves an ID block and uses DynamoDB batch writes.
+
+AWS inventory and order reads use the `OwnerIdIndex` global secondary index (`owner_id` partition key, numeric `id` sort key). The deployment script adds this index to the existing table and waits for it to become active. Order pages query newest IDs first. Creating an order reads only its product and transactionally updates stock and writes the order. Product edits include a version; a stale edit gets HTTP 409 instead of restoring old stock after an order.
 
 ## Storage
 
@@ -76,13 +79,13 @@ Current live app: [CloudStock](https://z0h6xwyc35.execute-api.us-east-1.amazonaw
 
 To sign in to the AWS CLI using Chrome, open PowerShell at `D:\cloudStock` and run `.\scripts\aws-login-chrome.ps1`. Complete sign-in in Chrome, then enter the displayed authorization code in that same terminal. This signs in the CLI and verifies the session; it does not create AWS resources.
 
-With Docker Desktop running, deploy the public app by running `.\scripts\deploy-aws-public.ps1` from `D:\cloudStock`. It builds the FastAPI Lambda API, publishes the static website to a private S3 bucket behind CloudFront, and reuses the existing Cognito user pool and DynamoDB table. The API remains on API Gateway behind CloudFront. New accounts can self-register with a verified email. Inventory and order routes require a Cognito access token and have request-rate limits.
+With Docker Desktop running, deploy the public app by running `.\scripts\deploy-aws-public.ps1` from `D:\cloudStock`. It builds the FastAPI Lambda API, adds the owner index to the existing DynamoDB table, grants the Lambda role the required query, batch-write, and transaction permissions, publishes the static website to a private S3 bucket behind CloudFront, and reuses the existing Cognito user pool. New accounts can self-register with a verified email. Inventory and order routes require a Cognito access token and have request-rate limits.
 
 AWS currently rejects CloudFront distribution creation for this account until the account is verified. If deployment reports **“Your account must be verified before you can add new CloudFront resources”**, contact AWS Support to verify the account, then rerun the deployment script. The existing website remains available while that account-level restriction is unresolved.
 
 After deployment, the script prints the public site URL. To view backend inventory records, open the AWS Console in `us-east-1`, choose **DynamoDB**, open **Tables**, select `CloudStockInventory`, then choose **Explore table items**. Each item includes an `owner_id` for the signed-in account. The table is private to AWS credentials and the Lambda role; do not share AWS account access or export customer records publicly.
 
-The database uses pay-per-request billing. Lambda, API Gateway, S3 storage/requests, and CloudFront traffic can also incur charges; check AWS Billing and Budgets after launch. The public URL uses CloudFront's HTTPS domain; a custom domain is not configured.
+The database uses pay-per-request billing. The owner index adds storage and write usage, and transactional order writes use more write capacity than a single update. Lambda, API Gateway, S3 storage/requests, and CloudFront traffic can also incur charges; check AWS Billing and Budgets after launch. The public URL uses CloudFront's HTTPS domain; a custom domain is not configured.
 
 ## Technology
 

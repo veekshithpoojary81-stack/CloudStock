@@ -63,6 +63,9 @@ try {
     sam build --use-container --template-file template.yaml
     if ($LASTEXITCODE -ne 0) { throw "Lambda package build failed." }
 
+    & (Join-Path $PSScriptRoot "ensure-dynamodb-owner-index.ps1") -Region $region -TableName $tableName -IndexName "OwnerIdIndex"
+    if ($LASTEXITCODE -ne 0) { throw "DynamoDB owner-index setup failed." }
+
     $parameterOverrides = @(
         "CognitoDomainPrefix=$domainPrefix",
         "CognitoUserPoolId=$poolId",
@@ -70,13 +73,13 @@ try {
         "LambdaExecutionRoleArn=$roleArn",
         "CognitoCallbackUrl=$localCallback"
     )
-    sam deploy --template-file .aws-sam\build\template.yaml --stack-name $stackName --region $region --resolve-s3 --no-confirm-changeset --parameter-overrides $parameterOverrides
+    sam deploy --template-file .aws-sam\build\template.yaml --stack-name $stackName --region $region --resolve-s3 --no-confirm-changeset --capabilities CAPABILITY_IAM --parameter-overrides $parameterOverrides
     if ($LASTEXITCODE -ne 0) { throw "Initial CloudStock AWS deployment failed." }
 
     $siteUrl = aws cloudformation describe-stacks --region $region --stack-name $stackName --query "Stacks[0].Outputs[?OutputKey=='SiteUrl'].OutputValue | [0]" --output text
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($siteUrl)) { throw "Could not read the deployed CloudFront website URL." }
     $parameterOverrides[4] = "CognitoCallbackUrl=$siteUrl"
-    sam deploy --template-file .aws-sam\build\template.yaml --stack-name $stackName --region $region --resolve-s3 --no-confirm-changeset --parameter-overrides $parameterOverrides
+    sam deploy --template-file .aws-sam\build\template.yaml --stack-name $stackName --region $region --resolve-s3 --no-confirm-changeset --capabilities CAPABILITY_IAM --parameter-overrides $parameterOverrides
     if ($LASTEXITCODE -ne 0) { throw "CloudStock callback URL update failed." }
 
     $bucketName = aws cloudformation describe-stacks --region $region --stack-name $stackName --query "Stacks[0].Outputs[?OutputKey=='FrontendBucketName'].OutputValue | [0]" --output text

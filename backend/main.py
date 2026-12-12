@@ -1,15 +1,21 @@
 from fastapi import FastAPI, HTTPException, Request, Depends, Query
 from fastapi.middleware.gzip import GZipMiddleware
-from models.product import Product
+from models.product import Product, BulkProductsRequest
 from models.order import OrderRequest, PaymentStatusUpdate
 from services.inventory_service import (
     list_products,
+    add_products as add_products_service,
     add_product as add_product_service,
     update_product as update_product_service,
     delete_product as delete_product_service
 )
 from services.order_service import create_order as create_order_service, list_orders, update_payment_status
-from services.errors import ProductNotFoundError, InsufficientStockError, StockChangedError
+from services.errors import (
+    ProductNotFoundError,
+    InsufficientStockError,
+    ProductVersionConflictError,
+    StockChangedError,
+)
 from services.pagination import InvalidPageToken
 from mangum import Mangum
 from pathlib import Path
@@ -139,6 +145,18 @@ def add_product(product: Product, account_id: str = Depends(authenticated_accoun
     }
 
 
+@app.post("/inventory/bulk", status_code=201)
+async def add_products_bulk(
+    payload: BulkProductsRequest,
+    request: Request,
+    account_id: str = Depends(authenticated_account_id),
+):
+    if len(await request.body()) > 2 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Import requests must be 2 MB or smaller.")
+    products = add_products_service(payload.products, account_id)
+    return {"message": f"Imported {len(products)} products successfully.", "products": products}
+
+
 
 @app.put("/inventory/{product_id}")
 def update_product(
@@ -147,9 +165,17 @@ def update_product(
     account_id: str = Depends(authenticated_account_id),
 ):
 
-    updated_data = updated_product.model_dump(exclude={"id"})
+    updated_data = updated_product.model_dump(exclude={"id", "version"})
 
-    product = update_product_service(product_id, updated_data, account_id)
+    try:
+        product = update_product_service(
+            product_id, updated_data, account_id, expected_version=updated_product.version
+        )
+    except ProductVersionConflictError as error:
+        raise HTTPException(
+            status_code=409,
+            detail="This product changed after you opened it. Refresh inventory and try again.",
+        ) from error
 
     if product is None:
         raise HTTPException(
