@@ -8,7 +8,8 @@ from boto3.dynamodb.conditions import Attr
 from botocore.exceptions import ClientError
 
 
-DATA_FILE = Path(__file__).resolve().parent.parent / "inventory.json"
+DEFAULT_DATA_FILE = Path(__file__).resolve().parent.parent / "inventory.json"
+DATA_FILE = Path(os.getenv("CLOUDSTOCK_DATA_FILE", str(DEFAULT_DATA_FILE)))
 TABLE_NAME = os.getenv("DYNAMODB_TABLE_NAME", "CloudStockInventory")
 
 # Keep JSON storage for local development. Lambda automatically uses DynamoDB,
@@ -36,9 +37,21 @@ def _save_inventory(products):
 
 def _load_inventory():
     if not DATA_FILE.exists():
-        _save_inventory(DEFAULT_INVENTORY)
+        _save_inventory({"local": DEFAULT_INVENTORY})
 
     return json.loads(DATA_FILE.read_text(encoding="utf-8"))
+
+
+def _inventory_for_owner(owner_id):
+    data = _load_inventory()
+    # Migrate the previous single-user list into an explicitly local partition.
+    if isinstance(data, list):
+        data = {"local": data}
+        _save_inventory(data)
+    if owner_id not in data:
+        data[owner_id] = [dict(item) for item in DEFAULT_INVENTORY]
+        _save_inventory(data)
+    return data, data[owner_id]
 
 
 def _get_dynamodb_table():
@@ -63,6 +76,8 @@ def _from_dynamodb_item(product):
 
     result = {}
     for key, value in product.items():
+        if key in {"owner_id", "record_type"}:
+            continue
         if isinstance(value, Decimal):
             value = (
                 int(value)
@@ -74,9 +89,15 @@ def _from_dynamodb_item(product):
     return result
 
 
-def _get_all_dynamodb_products(table):
+def _get_all_dynamodb_products(table, owner_id):
     products = []
-    scan_args = {"FilterExpression": Attr("id").gt(0)}
+    scan_args = {
+        "FilterExpression": (
+            Attr("id").gt(0)
+            & Attr("owner_id").eq(owner_id)
+            & (Attr("record_type").not_exists() | Attr("record_type").eq("product"))
+        )
+    }
 
     while True:
         response = table.scan(**scan_args)
@@ -102,23 +123,29 @@ def _next_dynamodb_product_id(table):
     return int(response["Attributes"]["last_id"])
 
 
-def get_all_products():
+def get_all_products(owner_id):
+    if not owner_id:
+        raise ValueError("An account ID is required to read inventory.")
     if STORAGE_MODE == "dynamodb":
-        return _get_all_dynamodb_products(_get_dynamodb_table())
+        return _get_all_dynamodb_products(_get_dynamodb_table(), owner_id)
 
-    return _load_inventory()
+    return _inventory_for_owner(owner_id)[1]
 
 
-def add_product(product):
+def add_product(product, owner_id):
+    if not owner_id:
+        raise ValueError("An account ID is required to add inventory.")
     if STORAGE_MODE == "dynamodb":
         table = _get_dynamodb_table()
         new_product = product.model_dump(exclude={"id"})
         new_product["id"] = _next_dynamodb_product_id(table)
+        new_product["owner_id"] = owner_id
+        new_product["record_type"] = "product"
         new_product = _to_dynamodb_item(new_product)
         table.put_item(Item=new_product)
         return _from_dynamodb_item(new_product)
 
-    inventory = _load_inventory()
+    data, inventory = _inventory_for_owner(owner_id)
     new_product = product.model_dump(exclude={"id"})
 
     new_product["id"] = max(
@@ -127,11 +154,14 @@ def add_product(product):
     ) + 1
 
     inventory.append(new_product)
-    _save_inventory(inventory)
+    data[owner_id] = inventory
+    _save_inventory(data)
     return new_product
 
 
-def update_product(product_id, product_data):
+def update_product(product_id, product_data, owner_id):
+    if not owner_id:
+        raise ValueError("An account ID is required to update inventory.")
     if STORAGE_MODE == "dynamodb":
         table = _get_dynamodb_table()
         try:
@@ -141,9 +171,12 @@ def update_product(product_id, product_data):
                     "SET #product_name = :name, "
                     "#price = :price, #quantity = :quantity"
                 ),
-                ConditionExpression="attribute_exists(#id)",
+                ConditionExpression=(
+                    Attr("id").exists()
+                    & Attr("owner_id").eq(owner_id)
+                    & (Attr("record_type").not_exists() | Attr("record_type").eq("product"))
+                ),
                 ExpressionAttributeNames={
-                    "#id": "id",
                     "#product_name": "name",
                     "#price": "price",
                     "#quantity": "quantity",
@@ -162,25 +195,31 @@ def update_product(product_id, product_data):
 
         return _from_dynamodb_item(response.get("Attributes"))
 
-    inventory = _load_inventory()
+    data, inventory = _inventory_for_owner(owner_id)
 
     for product in inventory:
         if product["id"] == product_id:
             product.update(product_data)
-            _save_inventory(inventory)
+            data[owner_id] = inventory
+            _save_inventory(data)
             return product
 
     return None
 
 
-def delete_product(product_id):
+def delete_product(product_id, owner_id):
+    if not owner_id:
+        raise ValueError("An account ID is required to delete inventory.")
     if STORAGE_MODE == "dynamodb":
         table = _get_dynamodb_table()
         try:
             response = table.delete_item(
                 Key={"id": product_id},
-                ConditionExpression="attribute_exists(#id)",
-                ExpressionAttributeNames={"#id": "id"},
+                ConditionExpression=(
+                    Attr("id").exists()
+                    & Attr("owner_id").eq(owner_id)
+                    & (Attr("record_type").not_exists() | Attr("record_type").eq("product"))
+                ),
                 ReturnValues="ALL_OLD",
             )
         except ClientError as error:
@@ -190,12 +229,13 @@ def delete_product(product_id):
 
         return _from_dynamodb_item(response.get("Attributes"))
 
-    inventory = _load_inventory()
+    data, inventory = _inventory_for_owner(owner_id)
 
     for index, product in enumerate(inventory):
         if product["id"] == product_id:
             deleted_product = inventory.pop(index)
-            _save_inventory(inventory)
+            data[owner_id] = inventory
+            _save_inventory(data)
             return deleted_product
 
     return None

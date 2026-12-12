@@ -1,0 +1,11 @@
+.git
+.venv
+.venv-*
+**/__pycache__/
+**/*.py[cod]
+backend/venv/
+backend/lambda_package*/
+backend/cloudstock-lambda*.zip
+backend/inventory.json
+tests/
+.aws-sam/

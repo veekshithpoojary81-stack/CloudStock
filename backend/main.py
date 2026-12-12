@@ -1,14 +1,20 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Depends
 from models.product import Product
+from models.order import OrderRequest, PaymentStatusUpdate
 from services.inventory_service import (
     get_all_products,
     add_product as add_product_service,
     update_product as update_product_service,
     delete_product as delete_product_service
 )
+from services.order_service import create_order as create_order_service, list_orders, update_payment_status
 from mangum import Mangum
 from pathlib import Path
+import os
 from fastapi.responses import FileResponse
+from functools import lru_cache
+import jwt
+from jwt import PyJWKClient
 
 # Create the CloudStock application
 app = FastAPI(
@@ -17,9 +23,75 @@ app = FastAPI(
     version="1.0.0"
 )
 
+def authenticated_account_id(request: Request) -> str:
+    """Return the API Gateway-verified Cognito subject for this request."""
+    event = request.scope.get("aws.event", {})
+    claims = (
+        event.get("requestContext", {})
+        .get("authorizer", {})
+        .get("jwt", {})
+        .get("claims", {})
+    )
+    account_id = claims.get("sub")
+    if account_id:
+        return str(account_id)
+
+    # Local Kubernetes verifies Cognito access tokens itself. Keep the
+    # API Gateway claims path above for the deployed Lambda authorizer.
+    if os.getenv("CLOUDSTOCK_REQUIRE_AUTH", "false").lower() == "true":
+        region = os.getenv("CLOUDSTOCK_COGNITO_REGION", "")
+        pool_id = os.getenv("CLOUDSTOCK_COGNITO_USER_POOL_ID", "")
+        client_id = os.getenv("CLOUDSTOCK_COGNITO_CLIENT_ID", "")
+        if not all((region, pool_id, client_id)):
+            raise HTTPException(status_code=503, detail="Sign-in is not configured.")
+        authorization = request.headers.get("Authorization", "")
+        scheme, _, token = authorization.partition(" ")
+        if scheme.lower() != "bearer" or not token:
+            raise HTTPException(status_code=401, detail="A signed-in account is required.")
+        issuer = f"https://cognito-idp.{region}.amazonaws.com/{pool_id}"
+        try:
+            claims = _cognito_jwks(issuer).get_signing_key_from_jwt(token).key
+            payload = jwt.decode(
+                token,
+                claims,
+                algorithms=["RS256"],
+                issuer=issuer,
+                options={"verify_aud": False},
+            )
+            if payload.get("token_use") != "access" or payload.get("client_id") != client_id:
+                raise jwt.InvalidTokenError("Wrong token type or app client")
+            if not payload.get("sub"):
+                raise jwt.InvalidTokenError("Missing account identifier")
+            return str(payload["sub"])
+        except Exception as error:
+            # Do not expose token contents or verifier details to callers.
+            raise HTTPException(status_code=401, detail="The sign-in token is invalid or expired.") from error
+
+    # Local development has no API Gateway JWT event. Production Lambda must
+    # never fall back to a shared account when authorizer claims are missing.
+    if os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
+        raise HTTPException(status_code=401, detail="A signed-in account is required.")
+    return "local"
+
+
+@lru_cache(maxsize=4)
+def _cognito_jwks(issuer: str):
+    return PyJWKClient(f"{issuer}/.well-known/jwks.json")
+
+
+@app.get("/auth/config", include_in_schema=False)
+def auth_config():
+    client_id = os.getenv("CLOUDSTOCK_COGNITO_CLIENT_ID", "")
+    domain = os.getenv("CLOUDSTOCK_COGNITO_DOMAIN", "")
+    return {"enabled": bool(client_id and domain), "clientId": client_id, "domain": domain}
+
+
 @app.get("/app", include_in_schema=False)
 def frontend():
-    page = Path(__file__).resolve().parent.parent / "frontend" / "index.html"
+    app_dir = Path(__file__).resolve().parent
+    packaged_page = app_dir / "frontend" / "index.html"
+    source_tree_page = app_dir.parent / "frontend" / "index.html"
+    page = packaged_page if packaged_page.is_file() else source_tree_page
     return FileResponse(page)
 
 # First API endpoint
@@ -31,17 +103,22 @@ def home():
     }
 
 
+@app.get("/health", include_in_schema=False)
+def health():
+    return {"status": "ok"}
+
+
 
 # Get all inventory products
 @app.get("/inventory")
-def get_inventory():
-    return get_all_products()
+def get_inventory(account_id: str = Depends(authenticated_account_id)):
+    return get_all_products(account_id)
 
 
 @app.post("/inventory")
-def add_product(product: Product):
+def add_product(product: Product, account_id: str = Depends(authenticated_account_id)):
 
-    new_product = add_product_service(product)
+    new_product = add_product_service(product, account_id)
 
     return {
         "message": "Product added successfully",
@@ -51,11 +128,15 @@ def add_product(product: Product):
 
 
 @app.put("/inventory/{product_id}")
-def update_product(product_id: int, updated_product: Product):
+def update_product(
+    product_id: int,
+    updated_product: Product,
+    account_id: str = Depends(authenticated_account_id),
+):
 
     updated_data = updated_product.model_dump(exclude={"id"})
 
-    product = update_product_service(product_id, updated_data)
+    product = update_product_service(product_id, updated_data, account_id)
 
     if product is None:
         raise HTTPException(
@@ -74,8 +155,11 @@ def update_product(product_id: int, updated_product: Product):
 
 
 @app.delete("/inventory/{product_id}")
-def delete_product(product_id: int):
-    deleted_product = delete_product_service(product_id)
+def delete_product(
+    product_id: int,
+    account_id: str = Depends(authenticated_account_id),
+):
+    deleted_product = delete_product_service(product_id, account_id)
 
     if deleted_product is None:
         raise HTTPException(
@@ -87,5 +171,26 @@ def delete_product(product_id: int):
         "message": "Product deleted successfully",
         "product": deleted_product
     }
+
+
+@app.get("/orders")
+def get_orders(account_id: str = Depends(authenticated_account_id)):
+    return list_orders(account_id)
+
+
+@app.post("/orders", status_code=201)
+def create_order(order: OrderRequest, account_id: str = Depends(authenticated_account_id)):
+    created_order, error = create_order_service(order, account_id)
+    if error:
+        raise HTTPException(status_code=404 if error == "Product not found." else 409, detail=error)
+    return {"message": "Order recorded and stock updated.", "order": created_order}
+
+
+@app.patch("/orders/{order_id}/payment")
+def update_order_payment(order_id: int, update: PaymentStatusUpdate, account_id: str = Depends(authenticated_account_id)):
+    order = update_payment_status(order_id, update.payment_status, account_id)
+    if order is None:
+        raise HTTPException(status_code=404, detail="Order not found.")
+    return {"message": "Payment status updated.", "order": order}
 
 handler = Mangum(app)

@@ -24,7 +24,10 @@ htmlcov/
 Thumbs.db
 
 backend/inventory.json
+backend/orders.json
 
 # Generated Lambda deployment packages
 /backend/cloudstock-lambda*.zip
 /backend/lambda_package*/
+# AWS SAM build output
+.aws-sam/

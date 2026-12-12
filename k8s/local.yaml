@@ -1,0 +1,108 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cloudstock-dev
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cloudstock-data
+  namespace: cloudstock-dev
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cloudstock
+  namespace: cloudstock-dev
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: cloudstock
+  template:
+    metadata:
+      labels:
+        app: cloudstock
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: cloudstock
+          image: cloudstock:local
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            - name: CLOUDSTOCK_STORAGE
+              value: json
+            - name: CLOUDSTOCK_DATA_FILE
+              value: /data/inventory.json
+            - name: CLOUDSTOCK_ORDERS_FILE
+              value: /data/orders.json
+            - name: CLOUDSTOCK_REQUIRE_AUTH
+              value: "true"
+            - name: CLOUDSTOCK_COGNITO_REGION
+              value: us-east-1
+            - name: CLOUDSTOCK_COGNITO_USER_POOL_ID
+              value: us-east-1_Hbn7k7I7v
+            - name: CLOUDSTOCK_COGNITO_CLIENT_ID
+              value: 49ld1oee99g9l9d4ghki0crmct
+            - name: CLOUDSTOCK_COGNITO_DOMAIN
+              value: https://cloudstock-k8s-68799ca5.auth.us-east-1.amazoncognito.com
+          volumeMounts:
+            - name: inventory
+              mountPath: /data
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+      volumes:
+        - name: inventory
+          persistentVolumeClaim:
+            claimName: cloudstock-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cloudstock
+  namespace: cloudstock-dev
+spec:
+  type: ClusterIP
+  selector:
+    app: cloudstock
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

@@ -1,0 +1,65 @@
+/* CloudStock palette for Amazon Cognito's classic hosted sign-up/sign-in pages.
+   Cognito only accepts the supported class selectors and properties below. */
+.background-customizable {
+  background-color: #eaf3eb;
+}
+
+.banner-customizable {
+  background-color: #10261f;
+  padding: 18px 0 18px 0;
+}
+
+.label-customizable {
+  color: #26352d;
+  font-weight: 700;
+}
+
+.inputField-customizable {
+  width: 100%;
+  height: 44px;
+  color: #26352d;
+  background-color: #fcfdfc;
+  border: 1px solid #dce7dd;
+}
+
+.inputField-customizable:focus {
+  border-color: #13795b;
+  outline: 2px;
+}
+
+.submitButton-customizable {
+  width: 100%;
+  height: 50px;
+  margin: 20px 0 10px 0;
+  color: #ffffff;
+  background-color: #13795b;
+  font-size: 16px;
+  font-weight: bold;
+}
+
+.submitButton-customizable:hover {
+  color: #ffffff;
+  background-color: #0e684d;
+}
+
+.textDescription-customizable {
+  display: block;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  color: #68776e;
+  font-size: 13px;
+}
+
+.errorMessage-customizable {
+  margin: 10px 0 10px 0;
+  padding: 10px;
+  color: #a63c32;
+  background: #fff0ed;
+  border: 1px solid #f1cec6;
+}
+
+.logo-customizable {
+  max-width: 80%;
+  max-height: 80%;
+  background-color: #10261f;
+}

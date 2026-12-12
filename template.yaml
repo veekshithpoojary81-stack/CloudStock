@@ -1,0 +1,148 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: CloudStock inventory API with Cognito sign-in and DynamoDB storage
+
+Parameters:
+  CognitoDomainPrefix:
+    Type: String
+    Default: cloudstock-k8s-68799ca5
+    Description: Globally unique lowercase prefix for the Cognito sign-in domain
+    AllowedPattern: '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$'
+    ConstraintDescription: Use 1-63 lowercase letters, numbers, and hyphens; start and end with a letter or number.
+  CognitoCallbackUrl:
+    Type: String
+    Default: http://localhost:8002/app
+    Description: Exact sign-in return URL. Keep the local default until the API URL is available.
+    AllowedPattern: '^https://.+/app$|^http://(localhost|127\.0\.0\.1)(:[0-9]+)?/app$'
+    ConstraintDescription: Use an HTTPS URL ending in /app, or a localhost URL for local development.
+  CognitoUserPoolId:
+    Type: String
+    Default: us-east-1_Hbn7k7I7v
+    Description: Existing CloudStock pool so current user accounts remain valid.
+  DynamoDBTableName:
+    Type: String
+    Default: CloudStockInventory
+    Description: Existing CloudStock inventory table.
+  LambdaExecutionRoleArn:
+    Type: String
+    Default: arn:aws:iam::495209412463:role/CloudStockLambdaExecutionRole
+    Description: Existing CloudStock Lambda execution role.
+
+Resources:
+  CloudStockApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      Name: !Sub '${AWS::StackName}-api'
+      StageName: $default
+      Auth:
+        DefaultAuthorizer: CognitoJwtAuthorizer
+        Authorizers:
+          CognitoJwtAuthorizer:
+            AuthorizationScopes:
+              - openid
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              audience:
+                - !Ref CloudStockUserPoolClient
+              issuer: !Sub 'https://cognito-idp.${AWS::Region}.${AWS::URLSuffix}/${CognitoUserPoolId}'
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 10
+        ThrottlingRateLimit: 5
+
+  CloudStockUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref CognitoUserPoolId
+      ClientName: CloudStockWeb
+      GenerateSecret: false
+      EnableTokenRevocation: true
+      PreventUserExistenceErrors: ENABLED
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows:
+        - code
+      AllowedOAuthScopes:
+        - openid
+        - email
+      CallbackURLs:
+        - !Ref CognitoCallbackUrl
+      LogoutURLs:
+        - !Ref CognitoCallbackUrl
+      SupportedIdentityProviders:
+        - COGNITO
+      AccessTokenValidity: 1
+      IdTokenValidity: 1
+      RefreshTokenValidity: 1
+      TokenValidityUnits:
+        AccessToken: hours
+        IdToken: hours
+        RefreshToken: days
+
+  CloudStockFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .aws-sam/lambda-source/
+      Handler: main.handler
+      Runtime: python3.13
+      MemorySize: 256
+      Timeout: 15
+      Role: !Ref LambdaExecutionRoleArn
+      Environment:
+        Variables:
+          DYNAMODB_TABLE_NAME: !Ref DynamoDBTableName
+          CLOUDSTOCK_STORAGE: dynamodb
+          CLOUDSTOCK_COGNITO_CLIENT_ID: !Ref CloudStockUserPoolClient
+          CLOUDSTOCK_COGNITO_DOMAIN: !Sub 'https://${CognitoDomainPrefix}.auth.${AWS::Region}.amazoncognito.com'
+      Events:
+        App:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref CloudStockApi
+            Path: /app
+            Method: GET
+            Auth:
+              Authorizer: NONE
+        AuthConfig:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref CloudStockApi
+            Path: /auth/config
+            Method: GET
+            Auth:
+              Authorizer: NONE
+        Root:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref CloudStockApi
+            Path: /
+            Method: GET
+            Auth:
+              Authorizer: NONE
+        Proxy:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref CloudStockApi
+            Path: /{proxy+}
+            Method: ANY
+
+Outputs:
+  ApiUrl:
+    Description: CloudStock API endpoint
+    Value: !Sub 'https://${CloudStockApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
+  InventoryTableName:
+    Description: DynamoDB table used by CloudStock
+    Value: !Ref DynamoDBTableName
+  UserPoolId:
+    Description: Cognito user pool for CloudStock sign-in
+    Value: !Ref CognitoUserPoolId
+  UserPoolClientId:
+    Description: Public Cognito app client ID
+    Value: !Ref CloudStockUserPoolClient
+  CognitoDomain:
+    Description: Cognito hosted sign-in domain
+    Value: !Sub 'https://${CognitoDomainPrefix}.auth.${AWS::Region}.amazoncognito.com'
+  CognitoCallbackUrl:
+    Description: Sign-in return URL registered on the app client
+    Value: !Ref CognitoCallbackUrl
+  SiteUrl:
+    Description: Public CloudStock website
+    Value: !Sub 'https://${CloudStockApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/app'
