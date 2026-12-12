@@ -18,8 +18,18 @@ foreach ($tool in @("sam", "aws", "docker")) {
     }
 }
 
-aws sts get-caller-identity --query Account --output text | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "AWS sign-in is not available. Run .\scripts\aws-login-chrome.ps1 first." }
+$identityResult = aws sts get-caller-identity --region $region --query Account --output text 2>&1
+$identityExitCode = $LASTEXITCODE
+if ($identityExitCode -ne 0) {
+    $identityError = ($identityResult | Out-String).Trim()
+    if ($identityError -match "Could not connect to the endpoint URL|Could not resolve|Name or service not known|timed out") {
+        throw "Could not connect to AWS STS in $region. Check your internet, DNS, VPN, or proxy connection, then rerun this script. This does not by itself mean your AWS sign-in expired. Details: $identityError"
+    }
+    if ($identityError -match "ExpiredToken|InvalidClientTokenId|SSO session has expired|Token has expired") {
+        throw "AWS credentials are expired or invalid. Run .\scripts\aws-login-chrome.ps1, then retry. Details: $identityError"
+    }
+    throw "AWS could not verify this CLI session. Details: $identityError"
+}
 docker info *> $null
 if ($LASTEXITCODE -ne 0) { throw "Docker Desktop is not ready. Start it, then run this script again." }
 
