@@ -386,6 +386,21 @@
       return response.json();
     }
 
+    async function getAllPages(path, options = {}) {
+      const items = [];
+      let nextToken = null;
+      do {
+        const query = new URLSearchParams({ limit: "100" });
+        if (nextToken) query.set("next_token", nextToken);
+        const page = await callApi(`${path}?${query}`, options);
+        if (!Array.isArray(page.items)) throw new Error(`Unexpected ${path} response.`);
+        items.push(...page.items);
+        nextToken = page.next_token;
+      } while (nextToken);
+      if (path === "/orders") items.sort((left, right) => Number(right.id) - Number(left.id));
+      return items;
+    }
+
     function addCell(row, value) {
       const cell = document.createElement("td");
       cell.textContent = value;
@@ -736,7 +751,7 @@
 
     async function loadProducts() {
       try {
-        const [products, orders] = await Promise.all([callApi("/inventory"), callApi("/orders")]);
+        const [products, orders] = await Promise.all([getAllPages("/inventory"), getAllPages("/orders")]);
         allProducts = products;
         allOrders = orders;
         renderSalesSummary(orders);
@@ -773,7 +788,7 @@
 
     async function loadOrders() {
       try {
-        const orders = await callApi("/orders");
+        const orders = await getAllPages("/orders");
         allOrders = orders;
         renderSalesSummary(orders);
         document.getElementById("exportOrdersButton").disabled = orders.length === 0;
@@ -889,8 +904,8 @@
       try {
         const [health, products, orders] = await Promise.all([
           callApi("/health", { cache: "no-store" }),
-          callApi("/inventory", { cache: "no-store" }),
-          callApi("/orders", { cache: "no-store" })
+          getAllPages("/inventory", { cache: "no-store" }),
+          getAllPages("/orders", { cache: "no-store" })
         ]);
         if (health.status !== "ok") throw new Error("Health check failed");
         status.textContent = "Healthy";

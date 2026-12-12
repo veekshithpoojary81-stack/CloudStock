@@ -6,6 +6,7 @@ from pathlib import Path
 import boto3
 from boto3.dynamodb.conditions import Attr
 from botocore.exceptions import ClientError
+from services.pagination import decode_page_token, encode_page_token
 
 
 DEFAULT_DATA_FILE = Path(__file__).resolve().parent.parent / "inventory.json"
@@ -112,6 +113,25 @@ def _get_all_dynamodb_products(table, owner_id):
         scan_args["ExclusiveStartKey"] = last_key
 
 
+def _list_dynamodb_products(table, owner_id, limit, next_token):
+    scan_args = {
+        "FilterExpression": (
+            Attr("id").gt(0)
+            & Attr("owner_id").eq(owner_id)
+            & (Attr("record_type").not_exists() | Attr("record_type").eq("product"))
+        ),
+        "Limit": limit,
+    }
+    start_key = decode_page_token(next_token)
+    if start_key:
+        scan_args["ExclusiveStartKey"] = start_key
+    response = table.scan(**scan_args)
+    return {
+        "items": [_from_dynamodb_item(item) for item in response.get("Items", [])],
+        "next_token": encode_page_token(response.get("LastEvaluatedKey")),
+    }
+
+
 def _next_dynamodb_product_id(table):
     response = table.update_item(
         Key={"id": 0},
@@ -130,6 +150,24 @@ def get_all_products(owner_id):
         return _get_all_dynamodb_products(_get_dynamodb_table(), owner_id)
 
     return _inventory_for_owner(owner_id)[1]
+
+
+def list_products(owner_id, limit=100, next_token=None):
+    if not owner_id:
+        raise ValueError("An account ID is required to read inventory.")
+    if STORAGE_MODE == "dynamodb":
+        return _list_dynamodb_products(_get_dynamodb_table(), owner_id, limit, next_token)
+
+    products = sorted(_inventory_for_owner(owner_id)[1], key=lambda item: item["id"])
+    start_key = decode_page_token(next_token)
+    if start_key:
+        products = [item for item in products if item["id"] > start_key["id"]]
+    page = products[:limit]
+    has_more = len(products) > limit
+    return {
+        "items": page,
+        "next_token": encode_page_token({"id": page[-1]["id"]}) if has_more and page else None,
+    }
 
 
 def add_product(product, owner_id):

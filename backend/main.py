@@ -1,13 +1,16 @@
-from fastapi import FastAPI, HTTPException, Request, Depends
+from fastapi import FastAPI, HTTPException, Request, Depends, Query
+from fastapi.middleware.gzip import GZipMiddleware
 from models.product import Product
 from models.order import OrderRequest, PaymentStatusUpdate
 from services.inventory_service import (
-    get_all_products,
+    list_products,
     add_product as add_product_service,
     update_product as update_product_service,
     delete_product as delete_product_service
 )
 from services.order_service import create_order as create_order_service, list_orders, update_payment_status
+from services.errors import ProductNotFoundError, InsufficientStockError, StockChangedError
+from services.pagination import InvalidPageToken
 from mangum import Mangum
 from pathlib import Path
 import os
@@ -22,6 +25,7 @@ app = FastAPI(
     description="Serverless Inventory and Order Management System",
     version="1.0.0"
 )
+app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=6)
 
 def authenticated_account_id(request: Request) -> str:
     """Return the API Gateway-verified Cognito subject for this request."""
@@ -88,6 +92,8 @@ def auth_config():
 
 @app.get("/app", include_in_schema=False)
 def frontend():
+    if os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
+        raise HTTPException(status_code=404, detail="The website is hosted separately from the API.")
     app_dir = Path(__file__).resolve().parent
     packaged_page = app_dir / "frontend" / "index.html"
     source_tree_page = app_dir.parent / "frontend" / "index.html"
@@ -111,8 +117,15 @@ def health():
 
 # Get all inventory products
 @app.get("/inventory")
-def get_inventory(account_id: str = Depends(authenticated_account_id)):
-    return get_all_products(account_id)
+def get_inventory(
+    limit: int = Query(default=100, ge=1, le=200),
+    next_token: str | None = Query(default=None, max_length=2048),
+    account_id: str = Depends(authenticated_account_id),
+):
+    try:
+        return list_products(account_id, limit, next_token)
+    except InvalidPageToken as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
 
 
 @app.post("/inventory")
@@ -174,15 +187,27 @@ def delete_product(
 
 
 @app.get("/orders")
-def get_orders(account_id: str = Depends(authenticated_account_id)):
-    return list_orders(account_id)
+def get_orders(
+    limit: int = Query(default=100, ge=1, le=200),
+    next_token: str | None = Query(default=None, max_length=2048),
+    account_id: str = Depends(authenticated_account_id),
+):
+    try:
+        return list_orders(account_id, limit, next_token)
+    except InvalidPageToken as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
 
 
 @app.post("/orders", status_code=201)
 def create_order(order: OrderRequest, account_id: str = Depends(authenticated_account_id)):
-    created_order, error = create_order_service(order, account_id)
-    if error:
-        raise HTTPException(status_code=404 if error == "Product not found." else 409, detail=error)
+    try:
+        created_order = create_order_service(order, account_id)
+    except ProductNotFoundError as error:
+        raise HTTPException(status_code=404, detail="Product not found.") from error
+    except InsufficientStockError as error:
+        raise HTTPException(status_code=409, detail="There is not enough stock for that order.") from error
+    except StockChangedError as error:
+        raise HTTPException(status_code=409, detail="Stock changed or is insufficient. Refresh inventory and try again.") from error
     return {"message": "Order recorded and stock updated.", "order": created_order}
 
 

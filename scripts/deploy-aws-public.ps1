@@ -2,6 +2,7 @@ $ErrorActionPreference = "Stop"
 
 $projectRoot = Split-Path $PSScriptRoot -Parent
 $backendPath = Join-Path $projectRoot "backend"
+$frontendPath = Join-Path $projectRoot "frontend"
 $stagePath = Join-Path $projectRoot ".aws-sam\lambda-source"
 $region = "us-east-1"
 $stackName = "cloudstock-public"
@@ -39,8 +40,9 @@ foreach ($folderName in @("models", "services")) {
         }
 }
 $frontendTarget = Join-Path $stagePath "frontend"
-$null = New-Item -ItemType Directory -Path $frontendTarget -Force
-Copy-Item -LiteralPath (Join-Path $projectRoot "frontend\index.html") -Destination $frontendTarget -Force
+if (Test-Path -LiteralPath $frontendTarget) {
+    Remove-Item -LiteralPath $frontendTarget -Recurse -Force
+}
 
 Push-Location $projectRoot
 try {
@@ -61,18 +63,26 @@ try {
     sam deploy --template-file .aws-sam\build\template.yaml --stack-name $stackName --region $region --resolve-s3 --no-confirm-changeset --parameter-overrides $parameterOverrides
     if ($LASTEXITCODE -ne 0) { throw "Initial CloudStock AWS deployment failed." }
 
-    $apiUrl = aws cloudformation describe-stacks --region $region --stack-name $stackName --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue | [0]" --output text
-    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($apiUrl)) { throw "Could not read the deployed API URL." }
-    $siteUrl = "$apiUrl/app"
+    $siteUrl = aws cloudformation describe-stacks --region $region --stack-name $stackName --query "Stacks[0].Outputs[?OutputKey=='SiteUrl'].OutputValue | [0]" --output text
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($siteUrl)) { throw "Could not read the deployed CloudFront website URL." }
     $parameterOverrides[4] = "CognitoCallbackUrl=$siteUrl"
     sam deploy --template-file .aws-sam\build\template.yaml --stack-name $stackName --region $region --resolve-s3 --no-confirm-changeset --parameter-overrides $parameterOverrides
     if ($LASTEXITCODE -ne 0) { throw "CloudStock callback URL update failed." }
+
+    $bucketName = aws cloudformation describe-stacks --region $region --stack-name $stackName --query "Stacks[0].Outputs[?OutputKey=='FrontendBucketName'].OutputValue | [0]" --output text
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($bucketName)) { throw "Could not read the frontend bucket output." }
+    $distributionId = aws cloudformation describe-stacks --region $region --stack-name $stackName --query "Stacks[0].Outputs[?OutputKey=='CloudFrontDistributionId'].OutputValue | [0]" --output text
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($distributionId)) { throw "Could not read the CloudFront distribution output." }
+    aws s3 sync $frontendPath "s3://$bucketName" --region $region --cache-control "no-cache, no-store, must-revalidate"
+    if ($LASTEXITCODE -ne 0) { throw "Could not upload the website to its private S3 bucket." }
+    $invalidationId = aws cloudfront create-invalidation --distribution-id $distributionId --paths "/*" --query "Invalidation.Id" --output text
+    if ($LASTEXITCODE -ne 0) { throw "Could not refresh the CloudFront website cache." }
 
     Write-Host "CloudStock is deployed at: $siteUrl"
     $authConfig = $null
     for ($attempt = 1; $attempt -le 12; $attempt++) {
         try {
-            $authConfig = Invoke-RestMethod -Uri "$apiUrl/auth/config" -TimeoutSec 30
+            $authConfig = Invoke-RestMethod -Uri "$($siteUrl -replace '/app$', '')/auth/config" -TimeoutSec 30
             if (-not $authConfig.enabled) { throw "Cognito configuration is not ready yet." }
             break
         }
@@ -85,9 +95,13 @@ try {
     }
     $page = Invoke-WebRequest -Uri $siteUrl -TimeoutSec 30
     if ([int]$page.StatusCode -ne 200) { throw "The public CloudStock page did not return HTTP 200." }
+    $gzipHeaders = curl.exe -sS -D - -o NUL -H "Accept-Encoding: gzip" $siteUrl
+    if ($LASTEXITCODE -ne 0 -or ($gzipHeaders -join "`n") -notmatch "(?im)^content-encoding:\s*gzip\s*$") {
+        throw "The public website did not return a gzip-compressed response."
+    }
     $inventoryDenied = $false
     try {
-        Invoke-WebRequest -Uri "$apiUrl/inventory" -TimeoutSec 30 | Out-Null
+        Invoke-WebRequest -Uri "$($siteUrl -replace '/app$', '')/inventory" -TimeoutSec 30 | Out-Null
     }
     catch {
         $statusCode = [int]$_.Exception.Response.StatusCode
@@ -103,6 +117,8 @@ try {
     Write-Host "CloudStock is public at: $siteUrl"
     Write-Host "Backend data table: $tableName (us-east-1)"
     Write-Host "The /inventory and /orders APIs require a valid Cognito sign-in token."
+    Write-Host "Website files are hosted privately in S3 and served through CloudFront."
+    Write-Host "CloudFront cache invalidation created: $invalidationId"
 }
 finally {
     Pop-Location

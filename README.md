@@ -52,15 +52,17 @@ Open http://127.0.0.1:8002/app or http://127.0.0.1:8002/docs. The Kubernetes ser
 
 ## API endpoints
 
-- GET /inventory - list products
+- GET /inventory - list products; accepts `limit` (1-200, default 100) and an optional `next_token`
 - POST /inventory - add a product
 - PUT /inventory/{product_id} - update a product
 - DELETE /inventory/{product_id} - delete a product
-- GET /orders - list orders for the signed-in account
+- GET /orders - list orders for the signed-in account; accepts `limit` (1-200, default 100) and an optional `next_token`
 - POST /orders - record a sale and reduce available stock
 - PATCH /orders/{order_id}/payment - mark an order paid or unpaid
 
 Products have a name, price, and quantity. The API assigns each product an ID. New orders start as unpaid. Orders created before payment tracking show **Not recorded** until you set a status; this avoids assuming old sales were paid or unpaid. Sales totals include all orders, while collected totals include only orders marked paid. The dashboard flags products with 5 or fewer units and marks zero quantity as out of stock. The Monitoring page refreshes API health, response time, inventory count, and order count every 30 seconds while open.
+
+The two list endpoints return `{ "items": [...], "next_token": "..." }`. Send the returned token on the next request to continue. A missing or `null` token means there are no more pages. Production IDs come from an atomic DynamoDB counter, so concurrent requests do not assign the same integer ID.
 
 ## Storage
 
@@ -70,15 +72,17 @@ When running in AWS Lambda, the backend uses the DynamoDB table named CloudStock
 
 ## Public AWS deployment
 
-Live app: [CloudStock](https://z0h6xwyc35.execute-api.us-east-1.amazonaws.com/app).
+Current live app: [CloudStock](https://z0h6xwyc35.execute-api.us-east-1.amazonaws.com/app). After the S3 and CloudFront hosting update is deployed, use the website URL printed by `scripts/deploy-aws-public.ps1` (the `SiteUrl` CloudFormation output).
 
 To sign in to the AWS CLI using Chrome, open PowerShell at `D:\cloudStock` and run `.\scripts\aws-login-chrome.ps1`. Complete sign-in in Chrome, then enter the displayed authorization code in that same terminal. This signs in the CLI and verifies the session; it does not create AWS resources.
 
-With Docker Desktop running, deploy the public app by running `.\scripts\deploy-aws-public.ps1` from `D:\cloudStock`. It builds the Lambda package, publishes the FastAPI site and API through an HTTPS API Gateway URL, and reuses the existing Cognito user pool and DynamoDB table. New accounts can self-register with a verified email. Inventory and order routes require a Cognito access token and have request-rate limits.
+With Docker Desktop running, deploy the public app by running `.\scripts\deploy-aws-public.ps1` from `D:\cloudStock`. It builds the FastAPI Lambda API, publishes the static website to a private S3 bucket behind CloudFront, and reuses the existing Cognito user pool and DynamoDB table. The API remains on API Gateway behind CloudFront. New accounts can self-register with a verified email. Inventory and order routes require a Cognito access token and have request-rate limits.
+
+AWS currently rejects CloudFront distribution creation for this account until the account is verified. If deployment reports **“Your account must be verified before you can add new CloudFront resources”**, contact AWS Support to verify the account, then rerun the deployment script. The existing website remains available while that account-level restriction is unresolved.
 
 After deployment, the script prints the public site URL. To view backend inventory records, open the AWS Console in `us-east-1`, choose **DynamoDB**, open **Tables**, select `CloudStockInventory`, then choose **Explore table items**. Each item includes an `owner_id` for the signed-in account. The table is private to AWS credentials and the Lambda role; do not share AWS account access or export customer records publicly.
 
-The database uses pay-per-request billing, while Lambda and API Gateway charge based on use. Cognito email verification and active users can also affect charges; check AWS Billing and Budgets after launch. The public URL uses AWS's HTTPS API Gateway domain; a custom domain is not configured.
+The database uses pay-per-request billing. Lambda, API Gateway, S3 storage/requests, and CloudFront traffic can also incur charges; check AWS Billing and Budgets after launch. The public URL uses CloudFront's HTTPS domain; a custom domain is not configured.
 
 ## Technology
 
@@ -86,7 +90,7 @@ The database uses pay-per-request billing, while Lambda and API Gateway charge b
 - **Frontend:** HTML, CSS, and JavaScript
 - **Containers:** Docker and Docker Desktop
 - **Local orchestration:** Kubernetes with kind
-- **AWS:** Lambda, API Gateway HTTP API, Cognito, DynamoDB, and CloudFormation through AWS SAM CLI
+- **AWS:** Lambda, API Gateway HTTP API, Cognito, DynamoDB, private S3, CloudFront, and CloudFormation through AWS SAM CLI
 - **Command-line and source control:** AWS CLI, Git, and GitHub
 - **API documentation:** Swagger UI, available at `/docs`
 

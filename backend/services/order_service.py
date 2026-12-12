@@ -8,6 +8,8 @@ from botocore.exceptions import ClientError
 
 from models.order import OrderRequest
 from services import inventory_service
+from services.errors import ProductNotFoundError, InsufficientStockError, StockChangedError
+from services.pagination import decode_page_token, encode_page_token
 
 
 DEFAULT_ORDERS_FILE = Path(__file__).resolve().parent.parent / "orders.json"
@@ -25,22 +27,27 @@ def _save_orders(orders):
     ORDERS_FILE.write_text(json.dumps(orders, indent=2), encoding="utf-8")
 
 
-def list_orders(owner_id):
+def list_orders(owner_id, limit=100, next_token=None):
     if not owner_id:
         raise ValueError("An account ID is required to read orders.")
     if inventory_service.STORAGE_MODE == "dynamodb":
         table = inventory_service._get_dynamodb_table()
-        args = {"FilterExpression": Attr("record_type").eq("order") & Attr("owner_id").eq(owner_id)}
-        orders = []
-        while True:
-            response = table.scan(**args)
-            orders.extend(inventory_service._from_dynamodb_item(item) for item in response.get("Items", []))
-            key = response.get("LastEvaluatedKey")
-            if not key:
-                for order in orders:
-                    order.setdefault("payment_status", "unrecorded")
-                return sorted(orders, key=lambda order: order["id"], reverse=True)
-            args["ExclusiveStartKey"] = key
+        args = {
+            "FilterExpression": Attr("record_type").eq("order") & Attr("owner_id").eq(owner_id),
+            "Limit": limit,
+        }
+        start_key = decode_page_token(next_token)
+        if start_key:
+            args["ExclusiveStartKey"] = start_key
+        response = table.scan(**args)
+        orders = [inventory_service._from_dynamodb_item(item) for item in response.get("Items", [])]
+        for order in orders:
+            order.setdefault("payment_status", "unrecorded")
+        return {
+            # DynamoDB Scan cursors advance in key order; keep each page in that order.
+            "items": sorted(orders, key=lambda order: order["id"]),
+            "next_token": encode_page_token(response.get("LastEvaluatedKey")),
+        }
     data = _load_orders()
     if isinstance(data, list):
         data = {"local": data}
@@ -48,7 +55,16 @@ def list_orders(owner_id):
     orders = data.get(owner_id, [])
     for order in orders:
         order.setdefault("payment_status", "unrecorded")
-    return sorted(orders, key=lambda order: order["id"], reverse=True)
+    orders = sorted(orders, key=lambda order: order["id"], reverse=True)
+    start_key = decode_page_token(next_token)
+    if start_key:
+        orders = [order for order in orders if order["id"] < start_key["id"]]
+    page = orders[:limit]
+    has_more = len(orders) > limit
+    return {
+        "items": page,
+        "next_token": encode_page_token({"id": page[-1]["id"]}) if has_more and page else None,
+    }
 
 
 def create_order(request: OrderRequest, owner_id):
@@ -57,9 +73,9 @@ def create_order(request: OrderRequest, owner_id):
     products = inventory_service.get_all_products(owner_id)
     product = next((item for item in products if item["id"] == request.product_id), None)
     if product is None:
-        return None, "Product not found."
+        raise ProductNotFoundError
     if product["quantity"] < request.quantity:
-        return None, "There is not enough stock for that order."
+        raise InsufficientStockError
 
     order = {
         "product_id": product["id"],
@@ -88,7 +104,7 @@ def create_order(request: OrderRequest, owner_id):
             )
         except ClientError as error:
             if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
-                return None, "Stock changed or is insufficient. Refresh inventory and try again."
+                raise StockChangedError from error
             raise
         order["id"] = inventory_service._next_dynamodb_product_id(table)
         item = inventory_service._to_dynamodb_item({**order, "owner_id": owner_id, "record_type": "order"})
@@ -103,7 +119,7 @@ def create_order(request: OrderRequest, owner_id):
                 ExpressionAttributeValues={":amount": request.quantity},
             )
             raise
-        return order, None
+        return order
 
     inventory_service.update_product(
         product["id"], {"quantity": product["quantity"] - request.quantity}, owner_id
@@ -122,7 +138,7 @@ def create_order(request: OrderRequest, owner_id):
             product["id"], {"quantity": product["quantity"]}, owner_id
         )
         raise
-    return order, None
+    return order
 
 
 def update_payment_status(order_id, payment_status, owner_id):
