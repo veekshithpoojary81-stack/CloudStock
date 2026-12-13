@@ -648,15 +648,24 @@
       if (!file.name.toLowerCase().endsWith(".csv")) throw new Error("Choose a CSV file.");
       if (file.size > 2 * 1024 * 1024) throw new Error("The CSV file must be 2 MB or smaller.");
       const products = readInventoryCsv(await file.text());
-      const result = await callApi("/inventory/bulk", {
-        method: "POST",
-        body: JSON.stringify({
-          products: products.map(({ name, price, quantity }) => ({ name, price, quantity }))
-        })
-      });
+      let imported = 0;
+      for (const product of products) {
+        try {
+          await callApi("/inventory", {
+            method: "POST",
+            body: JSON.stringify({ name: product.name, price: product.price, quantity: product.quantity })
+          });
+          imported += 1;
+          showMessage(`Importing products: ${imported} of ${products.length}…`);
+        } catch (error) {
+          await loadProducts();
+          showMessage(`Imported ${imported} product(s), then stopped at CSV row ${product.rowNumber}: ${error.message}. Remove already imported rows before retrying.`, true);
+          return;
+        }
+      }
       await loadProducts();
-      recordActivity("Imported", `${result.products.length} products from CSV`);
-      showMessage(`Imported ${result.products.length} product${result.products.length === 1 ? "" : "s"}.`);
+      recordActivity("Imported", `${imported} products from CSV`);
+      showMessage(`Imported ${imported} product${imported === 1 ? "" : "s"}.`);
     }
 
     function renderStockAlerts(products) {
@@ -945,7 +954,6 @@
       document.getElementById("price").value = product.price;
       document.getElementById("quantity").value = product.quantity;
       form.dataset.productId = product.id;
-      form.dataset.productVersion = product.version ?? 0;
       document.getElementById("formTitle").textContent = "Edit product";
       saveButton.textContent = "Save changes";
       cancelButton.hidden = false;
@@ -959,7 +967,6 @@
     function resetForm() {
       form.reset();
       delete form.dataset.productId;
-      delete form.dataset.productVersion;
       document.getElementById("formTitle").textContent = "Add a product";
       saveButton.textContent = "Add product";
       cancelButton.hidden = true;
@@ -968,13 +975,12 @@
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
 
-      const productId = form.dataset.productId;
       const product = {
         name: document.getElementById("name").value,
         price: Number(document.getElementById("price").value),
         quantity: Number(document.getElementById("quantity").value)
       };
-      if (productId) product.version = Number(form.dataset.productVersion || 0);
+      const productId = form.dataset.productId;
 
       try {
         if (productId) {
@@ -996,7 +1002,7 @@
         resetForm();
         await loadProducts();
       } catch (error) {
-        showMessage(error.message || "Could not save the product.", true);
+        showMessage("Could not save the product.", true);
       }
     });
 

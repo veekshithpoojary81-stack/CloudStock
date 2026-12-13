@@ -89,7 +89,6 @@ Resources:
       Environment:
         Variables:
           DYNAMODB_TABLE_NAME: !Ref DynamoDBTableName
-          DYNAMODB_OWNER_INDEX_NAME: OwnerIdIndex
           CLOUDSTOCK_STORAGE: dynamodb
           CLOUDSTOCK_COGNITO_CLIENT_ID: !Ref CloudStockUserPoolClient
           CLOUDSTOCK_COGNITO_DOMAIN: !Sub 'https://${CognitoDomainPrefix}.auth.${AWS::Region}.amazoncognito.com'
@@ -116,30 +115,6 @@ Resources:
             ApiId: !Ref CloudStockApi
             Path: /{proxy+}
             Method: ANY
-
-  CloudStockDynamoDBAccessPolicy:
-    Type: AWS::IAM::Policy
-    Properties:
-      PolicyName: !Sub '${AWS::StackName}-dynamodb-access'
-      Roles:
-        - !Select [1, !Split ['/', !Ref LambdaExecutionRoleArn]]
-      PolicyDocument:
-        Version: '2012-10-17'
-        Statement:
-          - Sid: QueryOwnerScopedData
-            Effect: Allow
-            Action:
-              - dynamodb:Query
-            Resource:
-              - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${DynamoDBTableName}'
-              - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${DynamoDBTableName}/index/OwnerIdIndex'
-          - Sid: BulkAndTransactionalWrites
-            Effect: Allow
-            Action:
-              - dynamodb:BatchWriteItem
-              - dynamodb:TransactWriteItems
-            Resource:
-              - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${DynamoDBTableName}'
 
   FrontendBucket:
     Type: AWS::S3::Bucket
