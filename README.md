@@ -2,6 +2,54 @@
 
 CloudStock is an inventory and order management app with a FastAPI backend and an HTML, CSS, and JavaScript frontend. Run it locally, in a local Kubernetes cluster, or deploy it on AWS.
 
+## Screenshots
+
+### CloudStock welcome screen
+
+![CloudStock welcome screen](docs/welcome.jpg)
+
+### Cognito sign-in
+
+![CloudStock sign-in page hosted by Amazon Cognito](docs/cognito-sign-in.jpg)
+
+## Architecture
+
+### Live AWS deployment
+
+API Gateway serves the app and routes API requests to FastAPI on Lambda. Cognito handles sign-in, and DynamoDB stores inventory and orders.
+
+```mermaid
+flowchart TD
+    Browser["Web browser"] -->|"App and API requests"| Gateway["API Gateway HTTP API"]
+    Browser <-->|"Sign-in and tokens"| Cognito["Amazon Cognito"]
+    Gateway -->|"Invoke FastAPI"| Lambda["AWS Lambda"]
+    Lambda <-->|"Read and write records"| DynamoDB["Amazon DynamoDB"]
+```
+
+### S3 and CloudFront deployment
+
+The AWS deployment template adds CloudFront as the public entry point. It serves frontend files from a private S3 bucket and forwards API requests to API Gateway. This hosting setup is pending AWS account verification.
+
+```mermaid
+flowchart TD
+    Browser["Web browser"] --> CDN["Amazon CloudFront"]
+    Browser <-->|"Sign-in and tokens"| Cognito["Amazon Cognito"]
+    CDN -->|"Frontend files"| S3["Private Amazon S3 bucket"]
+    CDN -->|"API requests"| Gateway["API Gateway HTTP API"]
+    Gateway --> Lambda["FastAPI on AWS Lambda"]
+    Lambda <--> DynamoDB["Amazon DynamoDB"]
+```
+
+### Local Kubernetes
+
+```mermaid
+flowchart TD
+    Browser["Web browser"] -->|"kubectl port-forward"| Service["Kubernetes Service"]
+    Service --> Pod["FastAPI pod in kind"]
+    Pod <-->|"Inventory and order records"| Volume["Persistent volume"]
+    Browser <-->|"Sign-in and tokens"| Cognito["Amazon Cognito"]
+```
+
 ## Features
 
 - View, add, edit, and delete products
